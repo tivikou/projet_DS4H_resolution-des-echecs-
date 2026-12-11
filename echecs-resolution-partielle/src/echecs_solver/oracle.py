@@ -6,13 +6,28 @@ MATE = 100_000  # valeur attribuée à un mat forcé
 
 
 class Oracle:
-    def __init__(self, path: str = "stockfish", depth: int = 14, threads: int = 1, hash_mb: int = 128):
+    def __init__(
+        self,
+        path: str = "stockfish",
+        depth: int | None = 14,
+        threads: int = 1,
+        hash_mb: int = 128,
+        time_limit: float | None = None,
+    ):
         self.engine = chess.engine.SimpleEngine.popen_uci(path)
         self.engine.configure({"Threads": threads, "Hash": hash_mb})
-        self.limit = chess.engine.Limit(depth=depth)  # fixer aussi la version de Stockfish : l'échelle des cp change
+        if depth is None:
+            if time_limit is None or time_limit <= 0:
+                raise ValueError("time_limit doit être positif quand depth=None")
+            self.limit = chess.engine.Limit(time=time_limit)
+        else:
+            self.limit = chess.engine.Limit(depth=depth)
 
     def cp(self, board: chess.Board) -> int:
         return self.engine.analyse(board, self.limit)["score"].white().score(mate_score=MATE)
+
+    def best_move(self, board: chess.Board) -> chess.Move | None:
+        return self.engine.play(board, self.limit).move
 
     def close(self) -> None:
         self.engine.quit()

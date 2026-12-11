@@ -1,27 +1,8 @@
-# Résolution partielle du jeu d'échecs
+# Analyse de parties Lichess à 10 pièces
 
-Résoudre les échecs « pour de vrai » est hors de portée : on estime à environ 4,8 × 10⁴⁴ le nombre de positions légales. Ce projet explore une **résolution pratique** : explorer l'arbre de jeu à partir d'une position donnée et **s'arrêter dès qu'un camp a un avantage décisif**, soit prouvé exactement par une table de finales (Syzygy), soit jugé suffisant par un oracle (Stockfish), par exemple environ une dame d'avance, de quoi permettre à un joueur occasionnel de battre un grand joueur.
+Le flux actuel utilise des parties réelles exportées de Lichess. Pour chaque partie PGN, le programme rejoue les coups sans limite de longueur et conserve chaque position où l'échiquier contient exactement 10 pièces, avec le résultat final de la partie. Il sauvegarde les FEN et les métadonnées en CSV, sans analyse Stockfish.
 
-> **Statut : base de départ.** Les tests unitaires utilisent un oracle factice (matériel seul). L'intégration avec un vrai Stockfish et de vraies tables Syzygy est à valider sur ta machine.
-
-## L'idée en un schéma
-
-```
-position
-   │
-   ▼
-table de finales (≤ 7 pièces, sans roque) ? ── oui ──► verdict EXACT (gain / nul / perte)
-   │ non
-   ▼
-oracle Stockfish : |score| ≥ T ? ───────────── oui ──► verdict « décisif » (heuristique)
-   │ non
-   ▼
-développer les coups, profondeur − 1
-   OU pour le camp qui veut gagner (un coup suffit)
-   ET pour l'adversaire (toutes ses défenses doivent échouer)
-```
-
-Les deux questions de recherche : **quelle valeur de T ?** et **quelle est la fiabilité d'un tel seuil ?** (voir [`docs/SEUIL_ORACLE.md`](docs/SEUIL_ORACLE.md)).
+Les anciennes expériences sur positions générées et le solveur borné sont conservés comme travaux historiques; leurs résultats sont archivés dans [`docs/RESULTATS_HISTORIQUES.md`](docs/RESULTATS_HISTORIQUES.md).
 
 ## Niveaux de « résolution »
 
@@ -32,40 +13,114 @@ Les deux questions de recherche : **quelle valeur de T ?** et **quelle est la fi
 | Forte | valeur de **toute** position légale | résolu seulement pour ≤ 7 pièces, partiellement pour 8 |
 | Pratique (ce projet) | verdict « avantage décisif » sous un seuil d'oracle, validé par des tables | à explorer |
 
-## Démarrage rapide
+## Utilisation
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-pytest -q                      # tests, sans Stockfish ni Syzygy
+python -m pip install -e ".[dev]"
+python -m pytest -q
 
-# 1. Installer Stockfish (binaire dans le PATH) et noter sa version
-# 2. Télécharger les tables Syzygy 3-4-5 pièces (~1 Go) dans data/syzygy/  → docs/RESSOURCES.md
-# 3. Calibrer le seuil sur un matériel donné :
-python -m echecs_solver.calibrate --tb data/syzygy --material KQRvKR -n 300
+# Parcourt récursivement les PGN du dossier et extrait les positions à 10 pièces.
+python -m echecs_solver.analyze_lichess --pgn data_lichess_2025
 ```
 
-Utilisation en Python :
+Le fichier produit par défaut est `results/lichess_10_pieces_positions.csv`. Les PGN sont lus en flux et ne sont pas copiés dans le dépôt. L'avancement est affiché tous les 10 000 jeux lus.
+
+Pour lancer le pipeline complet (évaluation Stockfish puis rapport HTML interactif), installe d'abord Plotly :
+
+```powershell
+python -m pip install -e ".[reports]"
+python -m echecs_solver.pipeline `
+  --input results/lichess_10_pieces_positions_half.csv `
+  --stockfish stockfish/stockfish-windows-x86-64-universal.exe `
+  --time 0.1
+```
+
+Le pipeline utilise par défaut le CSV réduit `results/lichess_10_pieces_positions_half.csv`. Il produit `results/lichess_10_pieces_positions_half_scored.csv` et `results/lichess_10_pieces_positions_half_report.html`. Le rapport comprend les distributions par résultat, les scores selon le numéro de coup et un tableau des joueurs présents. Le temps par position est de 0,1 seconde par défaut; augmente `--time` pour une évaluation plus approfondie. Les scores sont du point de vue des Blancs. La cadence n'est pas enregistrée dans le CSV actuel.
+
+Pour supprimer les positions répétées sans modifier le CSV source :
+
+```powershell
+python -m echecs_solver.unique_positions `
+  --input results/lichess_10_pieces_positions.csv `
+  --output results/lichess_10_pieces_positions_unique.csv
+```
+
+Les doublons sont déterminés par les quatre premiers champs du FEN; la première occurrence est conservée.
+
+Pour limiter à deux positions représentatives par partie, depuis le CSV dédupliqué :
+
+```powershell
+python -m echecs_solver.sample_positions `
+  --input results/lichess_10_pieces_positions_unique.csv `
+  --output results/lichess_10_pieces_positions_2_per_game.csv `
+  --max-per-game 2 `
+  --seed 0
+```
+
+Chaque partie est découpée en deux segments de sa séquence de positions; une position est tirée dans chaque segment. La colonne `sample_weight` permet de pondérer les analyses et représente le nombre de positions source couvertes par la ligne sélectionnée.
+
+Pour réduire encore le volume à environ la moitié, garder une position par partie et échantillonner 80 % des parties dans chaque groupe résultat/phase :
+
+```powershell
+python -m echecs_solver.sample_positions `
+  --input results/lichess_10_pieces_positions_2_per_game.csv `
+  --output results/lichess_10_pieces_positions_half.csv `
+  --max-per-game 1 `
+  --game-fraction 0.8 `
+  --seed 0
+```
+
+La graine rend la sélection reproductible. Les poids sont corrigés pour les positions regroupées et la fraction de parties conservée; utilise `sample_weight` pour les statistiques pondérées.
+
+## Benchmark du seuil de gain
+
+Le benchmark prend chaque FEN du CSV réduit, détermine le camp favorisé par le signe du score Stockfish initial, puis fait jouer le meilleur coup Stockfish pour les deux camps. La ligne s'arrête au mat, à un WDL Syzygy disponible ou à une nulle selon les règles. Il n'y a pas de limite arbitraire de coups.
+
+```powershell
+python -m echecs_solver.benchmark `
+  --input results/lichess_10_pieces_positions_half.csv `
+  --stockfish stockfish/stockfish-windows-x86-64-universal.exe `
+  --syzygy data/syzygy `
+  --time 0.1 `
+  --target-win-rate 0.99
+```
+
+Les sorties sont `results/lichess_10_pieces_benchmark.csv` (résultat de chaque ligne), `results/lichess_10_pieces_thresholds.csv` (courbe de `k` au centipawn près) et `results/lichess_10_pieces_thresholds.html` (graphe interactif). Le plus petit `k` est retenu si sa borne basse de Wilson à 95 % atteint la cible et si l'effectif pondéré est au moins 100; cible et effectif sont configurables. Les poids d'échantillonnage sont utilisés pour les taux, avec taille effective de Kish.
+
+Le WDL Syzygy est sondé uniquement à cinq pièces ou moins et juste après une capture ou un coup de pion. Les valeurs cursed/blessed ne sont pas distinguées ni comptées comme des gains; elles sont traitées comme des nulles. Les conclusions mesurent le résultat d'une partie Stockfish contre Stockfish, pas une preuve de gain parfait.
+
+La sélection réduite utilisée pour le pipeline Stockfish est créée ainsi :
+
+```powershell
+python -m echecs_solver.sample_positions `
+  --input results/lichess_10_pieces_positions_2_per_game.csv `
+  --output results/lichess_10_pieces_positions_half.csv `
+  --max-per-game 1 `
+  --game-fraction 0.8 `
+  --seed 0
+```
+
+Tu peux aussi passer directement un ou plusieurs fichiers :
 
 ```python
-import chess, chess.syzygy
-from echecs_solver.oracle import Oracle
-from echecs_solver.solver import Solver
-
-with Oracle("stockfish", depth=14) as oracle, chess.syzygy.open_tablebase("data/syzygy") as tb:
-    solver = Solver(oracle, tb, threshold=900)  # seuil en centipions (échelle Stockfish)
-    print(solver.white_wins(chess.Board("4k3/8/8/8/8/8/8/Q3K3 w - - 0 1"), depth=2))
+python -m echecs_solver.analyze_lichess --pgn partie1.pgn partie2.pgn --output results/mes_positions.csv
 ```
 
 ## Structure du dépôt
 
 ```
 src/echecs_solver/
-  oracle.py       enveloppe Stockfish (score en centipions, vue des Blancs)
-  solver.py       arbre ET/OU borné : table de finales → oracle → développement
-  calibrate.py    seuil T vs vérité Syzygy (précision, rappel, faux « décisifs »)
-tests/            tests avec un oracle factice
-data/syzygy/      tables de finales (ignorées par git)
+  analyze_lichess.py  extraction des positions à 10 pièces et résultats PGN
+  score_positions.py  ajout des évaluations Stockfish au CSV d'entrée
+  report.py           tableaux et graphiques HTML interactifs
+  pipeline.py         orchestration score puis rapport
+   oracle.py           enveloppe Stockfish (score en centipions, vue des Blancs)
+   solver.py           ancien solveur borné, conservé pour référence
+   calibrate.py        ancienne calibration sur positions générées
+tests/                tests du solveur historique et de l'extraction PGN
+data_lichess_2025/    PGN locaux, non nécessaires dans le dépôt
+results/              CSV produits localement, ignorés par Git
+data/syzygy/          tables de finales locales, ignorées par Git
 docs/
   ETAT_DE_L_ART.md  niveaux de résolution, chiffres, tables de finales, 8 pièces
   METHODES.md       analyse rétrograde, alpha-bêta, proof-number search, approche hybride
@@ -86,11 +141,11 @@ docs/
 
 Détails et sources dans [`docs/ETAT_DE_L_ART.md`](docs/ETAT_DE_L_ART.md).
 
-## Limites connues de la base de code
+## Limites
 
-- Le cache du solveur ignore l'historique (règle des 50 coups, répétitions).
-- Pas d'ordre des coups, pas de parallélisme : suffisant pour valider l'idée sur 4 à 6 pièces, pas pour passer à l'échelle.
-- Un verdict « décisif » issu de l'oracle est une heuristique, pas une preuve : c'est précisément ce que la calibration mesure.
+- Toutes les positions de la partie avec exactement 10 pièces sont retenues.
+- Le résultat enregistré est celui du PGN; les parties sans résultat final sont marquées `*`.
+- Le solveur à profondeur bornée et la calibration aléatoire restent disponibles, mais ne font plus partie du flux d'analyse des parties réelles.
 
 ## Licence
 

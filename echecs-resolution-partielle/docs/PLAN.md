@@ -1,66 +1,36 @@
 # Feuille de route
 
-Tailles relatives : **S** (une séance), **M** (quelques séances), **L** (plusieurs semaines).
+## Flux actuel
 
-## Phase 0 : mise en place (S)
+- [x] Lire les parties Lichess au format PGN en flux, sans charger les fichiers entiers en mémoire.
+- [x] Parcourir chaque partie entière, sans limite de coups.
+- [x] Retenir toutes les positions avec exactement 10 pièces.
+- [x] Enregistrer chaque FEN avec le résultat final et les métadonnées de la partie en CSV, sans Stockfish.
+- [x] Garder les anciennes expériences dans [`RESULTATS_HISTORIQUES.md`](RESULTATS_HISTORIQUES.md).
+- [ ] Lancer l'analyse sur les fichiers PGN locaux et vérifier le nombre de parties et positions retenues.
+- [ ] Ajouter les scores Stockfish depuis le CSV, sans modifier le CSV brut.
+- [x] Orchestrer le scoring et le rapport visuel dans une commande pipeline.
+- [x] Générer un rapport HTML autonome avec tableaux et graphiques.
+- [ ] Comparer les scores selon le résultat final, les joueurs et le numéro de coup.
+- [ ] Ajouter la cadence au CSV avant de comparer les contrôles de temps.
+- [x] Produire un échantillon stratifié de deux positions au plus par partie, avec poids d'échantillonnage.
+- [x] Produire une sélection réduite d'environ 50 %, une position pour 80 % des parties, stratifiée par résultat et phase.
+- [x] Générer la sélection réduite : 468 197 lignes depuis 953 868 positions.
+- [ ] Fixer les paramètres reproductibles : version Stockfish, temps par position, threads et hash.
 
-- [ ] Installer Python ≥ 3.10, le dépôt (`pip install -e ".[dev]"`), lancer `pytest`.
-- [ ] Installer Stockfish ; noter la version exacte (`uci` renvoie le nom et la version).
-- [ ] Télécharger les tables Syzygy 3-4-5 pièces (≈ 1 Go), vérifier les sommes de contrôle.
-- [ ] Créer le dépôt GitHub, activer la CI (`.github/workflows/ci.yml`).
+## Exécution
 
-## Phase 1 : calibrer le seuil (M) — cœur du sujet
+Les PGN volumineux et les CSV produits restent locaux et ne sont pas ajoutés au dépôt. Les parties sont lues en flux et parcourues jusqu'à leur fin; aucun plafond de numéro de coup ni analyse Stockfish n'est appliqué.
 
-- [ ] Lancer `calibrate.py` sur KQvK, KRvK, KQvKR, KRPvKR, KQRvKR (graine fixée, ≥ 1000 positions).
-- [ ] Tracer précision et rappel selon T, pour plusieurs profondeurs.
-- [ ] Lister et étudier à la main les faux décisifs (catégories de `SEUIL_ORACLE.md`).
-- [ ] Comparer score absolu, probabilité de gain WDL, critère matériel.
-- [ ] Livrable : tableau « seuil minimal pour une précision ≥ 99 % / 99,9 % » par famille.
+```powershell
+python -m echecs_solver.analyze_lichess `
+	--pgn data_lichess_2025 `
+	--output results/lichess_10_pieces_positions.csv
+```
 
-## Phase 2 : solveur borné validé (M)
+## Reproductibilité et limites
 
-- [ ] Compter séparément les feuilles table / oracle / profondeur épuisée dans le résultat.
-- [ ] Ordre des coups (captures, échecs, promotions d'abord).
-- [ ] Valider : sur ≤ 6 pièces, sans oracle, le solveur doit retrouver les verdicts Syzygy.
-- [ ] Mesurer : nœuds visités et appels d'oracle avec et sans seuil.
-- [ ] Livrable : courbe « coût de la preuve selon T ».
-
-## Phase 3 : passer à l'échelle (L)
-
-- [ ] Cache persistant (SQLite ou LMDB), clés canonicalisées par symétrie.
-- [ ] Parallélisme (un Stockfish par cœur).
-- [ ] Proof-number search ou df-pn à la place du minimax borné.
-- [ ] Sonder 6 pièces en local ; 7 pièces via l'API Lichess ⚠ ou des tables locales si l'espace disque le permet.
-- [ ] Premier essai « avec une dame d'avance » à 8–10 pièces : verdicts conditionnels, sans vérité terrain.
-
-## Phase 4 : validation pratique (M)
-
-- [ ] Parties Stockfish limité (« joueur occasionnel ») contre Stockfish complet, depuis des positions de score donné.
-- [ ] Relier le seuil T à un score de match.
-
-## Phase 5 : rédaction (M)
-
-Plan de rapport : introduction ; état de l'art ; méthode (solveur, oracle, calibration) ; expériences ; résultats ; limites ; perspectives.
-
-## Reproductibilité (à noter pour chaque expérience)
-
-Version de Stockfish, profondeur ou nombre de nœuds, `Threads` et `Hash`, graine, matériel testé, nombre de positions, version de python-chess, date et commit du dépôt. Sauvegarder les résultats bruts (JSONL ou CSV) dans `results/` (ignoré par git, à archiver ailleurs).
-
-## Risques
-
-| Risque | Parade |
-|---|---|
-| Stockfish non déterministe (threads, temps) | profondeur fixe, `Threads=1` pour la calibration |
-| Échelle de score qui change entre versions | version figée et notée |
-| Échantillon aléatoire peu réaliste | deuxième jeu de positions issues de parties |
-| Explosion combinatoire | commencer à 4–5 pièces, profondeur bornée, cache |
-| Tables volumineuses | 3-4-5 pièces (≈ 1 Go) suffisent pour démarrer ; 6 pièces en option |
-| Faux sentiment de preuve | séparer verdicts exacts et verdicts d'oracle dans tous les résultats |
-
-## Questions ouvertes
-
-1. Le seuil dépend-il du nombre de pièces ou du type de matériel ?
-2. Quelle part des positions « décisives » selon l'oracle sont de vrais gains à 6–7 pièces ?
-3. Peut-on estimer l'erreur à 8 pièces avec Op1 comme vérité partielle ?
-4. Un seuil en probabilité de gain est-il plus stable qu'un seuil en centipions entre versions de Stockfish ?
-5. Que signifie « battre un grand joueur » : quel niveau, quel contrôle de temps ?
+- Noter la version exacte de Stockfish, le temps d'analyse, Threads, Hash et les fichiers PGN analysés.
+- Chaque position de la partie où il reste exactement 10 pièces est retenue, avec le résultat PGN de la partie.
+- Le temps total dépend du volume des fichiers PGN et du nombre de coups à rejouer.
+- Le solveur borné et la calibration sur positions générées sont conservés comme références historiques, mais ne font plus partie du flux actif.
