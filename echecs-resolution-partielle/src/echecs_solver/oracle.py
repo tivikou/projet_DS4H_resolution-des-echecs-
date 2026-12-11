@@ -24,7 +24,10 @@ class Oracle:
             self.limit = chess.engine.Limit(depth=depth)
 
     def cp(self, board: chess.Board) -> int:
-        return self.engine.analyse(board, self.limit)["score"].white().score(mate_score=MATE)
+        return self.analyse(board)["score"].white().score(mate_score=MATE)
+
+    def analyse(self, board: chess.Board) -> dict:
+        return self.engine.analyse(board, self.limit)
 
     def best_move(self, board: chess.Board) -> chess.Move | None:
         return self.engine.play(board, self.limit).move

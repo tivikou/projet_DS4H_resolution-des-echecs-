@@ -74,18 +74,22 @@ La graine rend la sélection reproductible. Les poids sont corrigés pour les po
 
 ## Benchmark du seuil de gain
 
-Le benchmark prend chaque FEN du CSV réduit, détermine le camp favorisé par le signe du score Stockfish initial, puis fait jouer le meilleur coup Stockfish pour les deux camps. La ligne s'arrête au mat, à un WDL Syzygy disponible ou à une nulle selon les règles. Il n'y a pas de limite arbitraire de coups.
+Le CSV scoré conserve le score initial, la distance au mat éventuelle et la PV UCI d'une seule analyse Stockfish. Pour enrichir l'ancien CSV scoré sans remplacer son score initial, utilise-le comme entrée et crée un nouveau fichier :
 
 ```powershell
-python -m echecs_solver.benchmark `
-  --input results/lichess_10_pieces_positions_half.csv `
+python -m echecs_solver.score_positions `
+  --input results/lichess_10_pieces_positions_half_scored.csv `
+  --output results/lichess_10_pieces_positions_half_scored_with_pv.csv `
   --stockfish stockfish/stockfish-windows-x86-64-universal.exe `
+  --time 0.1
+
+python -m echecs_solver.benchmark `
+  --input results/lichess_10_pieces_positions_half_scored_with_pv.csv `
   --syzygy data/syzygy `
-  --time 0.1 `
   --target-win-rate 0.99
 ```
 
-Les sorties sont `results/lichess_10_pieces_benchmark.csv` (résultat de chaque ligne), `results/lichess_10_pieces_thresholds.csv` (courbe de `k` au centipawn près) et `results/lichess_10_pieces_thresholds.html` (graphe interactif). Le plus petit `k` est retenu si sa borne basse de Wilson à 95 % atteint la cible et si l'effectif pondéré est au moins 100; cible et effectif sont configurables. Les poids d'échantillonnage sont utilisés pour les taux, avec taille effective de Kish.
+L'enrichissement demande une analyse Stockfish par position pour récupérer la PV manquante; l'ancien score `score_white_cp` est conservé comme seuil `k`. Le benchmark suivant réutilise score et PV sans Stockfish. Il ne fait pas jouer une partie complète. Si la PV ne trouve ni mat ni table applicable, la position reste « autre/non résolue ». Les sorties du benchmark sont `results/lichess_10_pieces_positions_half_benchmark.csv`, `results/lichess_10_pieces_positions_half_thresholds.csv` et `results/lichess_10_pieces_positions_half_thresholds.html`. Le plus petit `k` est retenu si sa borne basse de Wilson à 95 % atteint la cible et si l'effectif pondéré est au moins 100; cible et effectif sont configurables.
 
 Le WDL Syzygy est sondé uniquement à cinq pièces ou moins et juste après une capture ou un coup de pion. Les valeurs cursed/blessed ne sont pas distinguées ni comptées comme des gains; elles sont traitées comme des nulles. Les conclusions mesurent le résultat d'une partie Stockfish contre Stockfish, pas une preuve de gain parfait.
 

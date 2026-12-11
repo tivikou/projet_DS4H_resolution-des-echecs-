@@ -6,7 +6,7 @@ from pathlib import Path
 
 import chess
 
-from .oracle import Oracle
+from .oracle import MATE, Oracle
 
 REQUIRED_FIELDS = {"fen", "result", "white", "black", "move_number"}
 
@@ -23,7 +23,10 @@ def score_csv(input_path: Path, output_path: Path, stockfish: str, time_limit: f
         if not reader.fieldnames or not REQUIRED_FIELDS.issubset(reader.fieldnames):
             raise ValueError(f"CSV invalide : colonnes requises {', '.join(sorted(REQUIRED_FIELDS))}")
 
-        fields = [*reader.fieldnames, "score_white_cp"]
+        fields = list(reader.fieldnames)
+        for field in ("score_white_cp", "analysis_score_white_cp", "score_mate_white", "pv_uci"):
+            if field not in fields:
+                fields.append(field)
         positions_scored = 0
         with output_path.open("w", encoding="utf-8", newline="") as output_file:
             writer = csv.DictWriter(output_file, fieldnames=fields)
@@ -31,7 +34,18 @@ def score_csv(input_path: Path, output_path: Path, stockfish: str, time_limit: f
             with Oracle(stockfish, depth=None, time_limit=time_limit) as oracle:
                 for row in reader:
                     board = chess.Board(row["fen"])
-                    row["score_white_cp"] = oracle.cp(board)
+                    analysis = oracle.analyse(board)
+                    white_score = analysis["score"].white()
+                    mate = white_score.mate()
+                    analysis_score = white_score.score(mate_score=MATE)
+                    row.update(
+                        {
+                            "score_white_cp": row.get("score_white_cp") or analysis_score,
+                            "analysis_score_white_cp": analysis_score,
+                            "score_mate_white": "" if mate is None else mate,
+                            "pv_uci": " ".join(move.uci() for move in (analysis.get("pv") or [])),
+                        }
+                    )
                     writer.writerow(row)
                     positions_scored += 1
                     if positions_scored % 100 == 0:

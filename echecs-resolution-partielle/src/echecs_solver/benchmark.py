@@ -1,52 +1,76 @@
-"""Benchmarke les positions en jouant les meilleurs coups Stockfish jusqu'au mat ou Syzygy."""
+"""Analyse chaque position une fois et classe la variante principale par mat, Syzygy ou non resolue."""
 import argparse
 import csv
 import math
 import sys
+from contextlib import nullcontext
 from collections import defaultdict
 from pathlib import Path
-from typing import Callable
-
 import chess
 import chess.syzygy
 
 from .oracle import Oracle
 
 
-def play_until_resolved(
+def classify_principal_variation(
     board: chess.Board,
-    best_move: Callable[[chess.Board], chess.Move | None],
+    pv_uci: str,
+    mate_white: int | None,
     tablebase,
     tablebase_max_pieces: int = 7,
 ) -> tuple[str, str, str, int]:
     plies = 0
-    while True:
-        if board.is_checkmate():
-            winner = "black" if board.turn == chess.WHITE else "white"
-            return "mate", winner, "", plies
 
-        if board.is_game_over(claim_draw=True):
-            return "other", "draw", "", plies
-
+    def syzygy_outcome(position: chess.Board) -> tuple[str, str] | None:
         if (
-            not board.castling_rights
-            and board.occupied.bit_count() <= tablebase_max_pieces
-            and board.halfmove_clock == 0
+            tablebase is None
+            or position.castling_rights
+            or position.occupied.bit_count() > tablebase_max_pieces
+            or position.halfmove_clock != 0
         ):
-            wdl = tablebase.get_wdl(board)
-            if wdl is not None:
-                white_wdl = wdl if board.turn == chess.WHITE else -wdl
-                if abs(white_wdl) == 1:
-                    white_wdl = 0
-                winner = "white" if white_wdl > 0 else "black" if white_wdl < 0 else "draw"
-                white_result = "win" if white_wdl > 0 else "loss" if white_wdl < 0 else "draw"
-                return "syzygy", winner, white_result, plies
+            return None
+        wdl = tablebase.get_wdl(position)
+        if wdl is None:
+            return None
+        white_wdl = wdl if position.turn == chess.WHITE else -wdl
+        if abs(white_wdl) == 1:
+            white_wdl = 0
+        winner = "white" if white_wdl > 0 else "black" if white_wdl < 0 else "draw"
+        white_result = "win" if white_wdl > 0 else "loss" if white_wdl < 0 else "draw"
+        return winner, white_result
 
-        move = best_move(board)
-        if move is None:
+    def check_terminal(position: chess.Board):
+        if position.is_checkmate():
+            winner = "black" if position.turn == chess.WHITE else "white"
+            return "mate", winner, "", plies
+        if position.is_game_over(claim_draw=True):
             return "other", "draw", "", plies
+        syzygy = syzygy_outcome(position)
+        if syzygy is not None:
+            winner, white_result = syzygy
+            return "syzygy", winner, white_result, plies
+        return None
+
+    terminal = check_terminal(board)
+    if terminal is not None:
+        return terminal
+    if mate_white is not None:
+        winner = "white" if mate_white > 0 else "black" if mate_white < 0 else (
+            "black" if board.turn == chess.WHITE else "white"
+        )
+        return "mate", winner, "", plies
+
+    for token in pv_uci.split():
+        move = chess.Move.from_uci(token)
+        if move not in board.legal_moves:
+            break
         board.push(move)
         plies += 1
+        terminal = check_terminal(board)
+        if terminal is not None:
+            return terminal
+
+    return "other", "unknown", "", plies
 
 
 def wilson_lower_bound(success_weight: float, total_weight: float, effective_n: float) -> float:
@@ -62,12 +86,12 @@ def wilson_lower_bound(success_weight: float, total_weight: float, effective_n: 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=Path("results/lichess_10_pieces_positions_half.csv"))
-    parser.add_argument("--output", type=Path, default=Path("results/lichess_10_pieces_benchmark.csv"))
-    parser.add_argument("--thresholds", type=Path, default=Path("results/lichess_10_pieces_thresholds.csv"))
+    parser.add_argument("--input", type=Path, default=Path("results/lichess_10_pieces_positions_half_scored.csv"))
+    parser.add_argument("--output", type=Path, default=Path("results/lichess_10_pieces_positions_half_benchmark.csv"))
+    parser.add_argument("--thresholds", type=Path, default=Path("results/lichess_10_pieces_positions_half_thresholds.csv"))
     parser.add_argument("--stockfish", default="stockfish", help="chemin du binaire Stockfish")
     parser.add_argument("--syzygy", type=Path, default=Path("data/syzygy"))
-    parser.add_argument("--time", type=float, default=0.1, help="secondes Stockfish par position/coup")
+    parser.add_argument("--time", type=float, default=0.1, help="temps d'analyse si la PV manque dans le CSV")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--hash-mb", type=int, default=128)
     parser.add_argument("--max-k", type=int, default=10000)
@@ -106,35 +130,57 @@ def main() -> None:
         squared_weights = [0.0] * (len(thresholds) + 1)
         processed = 0
         output_fields = [*input_fields]
-        for field in ("score_white_cp", "k_cp", "favored_side", "termination", "winner", "favored_won", "syzygy_white_result", "plies_played"):
+        for field in ("score_white_cp", "analysis_score_white_cp", "score_mate_white", "pv_uci", "k_cp", "favored_side", "termination", "winner", "favored_won", "syzygy_white_result", "pv_plies"):
             if field not in output_fields:
                 output_fields.append(field)
 
         with args.output.open("w", encoding="utf-8", newline="") as output_file:
             writer = csv.DictWriter(output_file, fieldnames=output_fields)
             writer.writeheader()
-            with Oracle(args.stockfish, depth=None, threads=args.threads, hash_mb=args.hash_mb, time_limit=args.time) as oracle:
+            has_saved_analysis = {"score_white_cp", "score_mate_white", "pv_uci"}.issubset(input_fields)
+            if not has_saved_analysis:
+                print("PV absente: Stockfish sera analyse une fois par position pour construire la PV.", file=sys.stderr)
+            oracle_context = (
+                nullcontext(None)
+                if has_saved_analysis
+                else Oracle(args.stockfish, depth=None, threads=args.threads, hash_mb=args.hash_mb, time_limit=args.time)
+            )
+            with oracle_context as oracle:
                 with chess.syzygy.open_tablebase(args.syzygy) as tablebase:
                     for row in reader:
                         if args.max_positions and processed >= args.max_positions:
                             break
                         board = chess.Board(row["fen"])
-                        score = int(row["score_white_cp"]) if row.get("score_white_cp") else oracle.cp(board)
+                        if has_saved_analysis:
+                            score = int(row["score_white_cp"])
+                            analysis_score = int(row.get("analysis_score_white_cp") or score)
+                            mate_text = row["score_mate_white"].strip()
+                            mate_white = int(mate_text) if mate_text else None
+                            pv_uci = row["pv_uci"]
+                        else:
+                            analysis = oracle.analyse(board)
+                            analysis_score = analysis["score"].white().score(mate_score=100_000)
+                            score = int(row["score_white_cp"]) if row.get("score_white_cp") else analysis_score
+                            mate_white = analysis["score"].white().mate()
+                            pv_uci = " ".join(move.uci() for move in (analysis.get("pv") or []))
                         favored = "white" if score > 0 else "black" if score < 0 else "none"
-                        termination, winner, syzygy_result, plies = play_until_resolved(
-                            board, oracle.best_move, tablebase
+                        termination, winner, syzygy_result, plies = classify_principal_variation(
+                            board, pv_uci, mate_white, tablebase
                         )
                         favored_won = favored != "none" and winner == favored
                         row.update(
                             {
                                 "score_white_cp": score,
+                                "score_mate_white": "" if mate_white is None else mate_white,
+                                "pv_uci": pv_uci,
+                                "analysis_score_white_cp": analysis_score,
                                 "k_cp": abs(score),
                                 "favored_side": favored,
                                 "termination": termination,
                                 "winner": winner,
                                 "favored_won": str(favored_won).lower() if favored != "none" else "",
                                 "syzygy_white_result": syzygy_result,
-                                "plies_played": plies,
+                                "pv_plies": plies,
                             }
                         )
                         writer.writerow(row)
@@ -152,7 +198,7 @@ def main() -> None:
                         if processed % 25 == 0:
                             output_file.flush()
                         if processed % 100 == 0:
-                            print(f"Positions benchmarkees : {processed}", file=sys.stderr)
+                            print(f"Positions analysees : {processed}", file=sys.stderr)
 
     args.thresholds.parent.mkdir(parents=True, exist_ok=True)
     best_k = None
@@ -201,7 +247,7 @@ def main() -> None:
             )
 
     write_threshold_report(args.thresholds, report_path, args.target_win_rate, best_k)
-    print(f"Positions benchmarkees : {processed}")
+    print(f"Positions analysees : {processed}")
     print(f"Resultats detailles : {args.output}")
     print(f"Courbe des seuils : {args.thresholds}")
     print(f"Rapport HTML : {report_path}")

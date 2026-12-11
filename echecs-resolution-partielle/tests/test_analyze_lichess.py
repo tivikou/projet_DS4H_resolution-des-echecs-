@@ -2,15 +2,17 @@ import csv
 import random
 import sys
 import chess
+import chess.engine
 import chess.pgn
 
 from echecs_solver import analyze_lichess
+from echecs_solver import benchmark
 from echecs_solver import score_positions
 from echecs_solver import sample_positions
 from echecs_solver.unique_positions import position_key
 from echecs_solver.sample_positions import keep_game, sample_game
 from echecs_solver.report import build_report
-from echecs_solver.benchmark import play_until_resolved, write_threshold_report
+from echecs_solver.benchmark import classify_principal_variation, write_threshold_report
 from echecs_solver.analyze_lichess import iter_ten_piece_positions
 
 
@@ -65,8 +67,8 @@ def test_score_positions_adds_stockfish_column_without_changing_input(tmp_path, 
     input_file = tmp_path / "positions.csv"
     output_file = tmp_path / "scored.csv"
     input_file.write_text(
-        "fen,result,white,black,move_number\n"
-        '"4k3/8/8/8/8/8/8/Q3K3 w - - 0 1",1-0,Alice,Bob,40\n',
+        "fen,result,white,black,move_number,score_white_cp\n"
+        '"4k3/8/8/8/8/8/8/Q3K3 w - - 0 1",1-0,Alice,Bob,40,700\n',
         encoding="utf-8",
     )
     original_input = input_file.read_text(encoding="utf-8")
@@ -81,9 +83,12 @@ def test_score_positions_adds_stockfish_column_without_changing_input(tmp_path, 
         def __exit__(self, *args):
             pass
 
-        def cp(self, board):
+        def analyse(self, board):
             assert board.is_valid()
-            return 875
+            return {
+                "score": chess.engine.PovScore(chess.engine.Cp(875), chess.WHITE),
+                "pv": [chess.Move.from_uci("a1a2")],
+            }
 
     monkeypatch.setattr(score_positions, "Oracle", FakeOracle)
     monkeypatch.setattr(
@@ -96,7 +101,10 @@ def test_score_positions_adds_stockfish_column_without_changing_input(tmp_path, 
 
     with output_file.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
-    assert rows[0]["score_white_cp"] == "875"
+    assert rows[0]["score_white_cp"] == "700"
+    assert rows[0]["analysis_score_white_cp"] == "875"
+    assert rows[0]["score_mate_white"] == ""
+    assert rows[0]["pv_uci"] == "a1a2"
     assert rows[0]["result"] == "1-0"
     assert input_file.read_text(encoding="utf-8") == original_input
 
@@ -205,10 +213,10 @@ def test_report_builds_html_from_scored_csv(tmp_path):
     assert "Plotly.newPlot" in output_file.read_text(encoding="utf-8")
 
 
-def test_benchmark_stops_when_checkmate_is_found():
+def test_benchmark_detects_mate_from_single_analysis():
     board = chess.Board("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1")
 
-    result = play_until_resolved(board, lambda _: None, None)
+    result = classify_principal_variation(board, "", 0, None)
 
     assert result == ("mate", "white", "", 0)
 
@@ -220,7 +228,7 @@ def test_benchmark_uses_syzygy_net_wdl_for_winner():
         def get_wdl(self, position):
             return -2
 
-    result = play_until_resolved(board, lambda _: None, Tablebase())
+    result = classify_principal_variation(board, "", None, Tablebase())
 
     assert result == ("syzygy", "white", "win", 0)
 
@@ -232,7 +240,7 @@ def test_benchmark_does_not_count_cursed_wdl_as_a_win():
         def get_wdl(self, position):
             return -1
 
-    result = play_until_resolved(board, lambda _: None, Tablebase())
+    result = classify_principal_variation(board, "", None, Tablebase())
 
     assert result == ("syzygy", "draw", "draw", 0)
 
@@ -244,9 +252,33 @@ def test_benchmark_only_probes_wdl_after_zeroing_move():
         def get_wdl(self, position):
             raise AssertionError("WDL must not be probed before a zeroing move")
 
-    result = play_until_resolved(board, lambda _: None, Tablebase())
+    result = classify_principal_variation(board, "", None, Tablebase())
 
-    assert result == ("other", "draw", "", 0)
+    assert result == ("other", "unknown", "", 0)
+
+
+def test_benchmark_finds_syzygy_along_principal_variation():
+    board = chess.Board("4k3/p7/8/8/8/3q4/4R1n1/4K3 w - - 0 1")
+    move = chess.Move.from_uci("e2g2")
+
+    class Tablebase:
+        def get_wdl(self, position):
+            if position.occupied.bit_count() > 5:
+                return None
+            assert position.occupied.bit_count() == 5
+            return -2
+
+    result = classify_principal_variation(board, move.uci(), None, Tablebase())
+
+    assert result == ("syzygy", "white", "win", 1)
+
+
+def test_benchmark_stops_at_end_of_principal_variation_without_playing_more():
+    board = chess.Board()
+    move = chess.Move.from_uci("e2e4")
+    result = classify_principal_variation(board, move.uci(), None, None)
+
+    assert result == ("other", "unknown", "", 1)
 
 
 def test_threshold_report_writes_interactive_html(tmp_path):
@@ -263,3 +295,59 @@ def test_threshold_report_writes_interactive_html(tmp_path):
 
     assert report.exists()
     assert "Plotly.newPlot" in report.read_text(encoding="utf-8")
+
+
+def test_benchmark_reuses_saved_pv_without_starting_stockfish(tmp_path, monkeypatch):
+    input_file = tmp_path / "scored_with_pv.csv"
+    output_file = tmp_path / "benchmark.csv"
+    threshold_file = tmp_path / "thresholds.csv"
+    table_dir = tmp_path / "syzygy"
+    table_dir.mkdir()
+    (table_dir / "KQvK.rtbw").touch()
+    input_file.write_text(
+        "fen,result,source,game_number,score_white_cp,score_mate_white,pv_uci\n"
+        '"r2q2k1/p5p1/8/4p3/8/8/4R3/KNBQ4 w - - 0 1",1-0,month.pgn,1,125,,\n',
+        encoding="utf-8",
+    )
+
+    class FakeTablebase:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    def unexpected_oracle(*args, **kwargs):
+        raise AssertionError("saved PV must bypass Stockfish")
+
+    monkeypatch.setattr(benchmark, "Oracle", unexpected_oracle)
+    monkeypatch.setattr(benchmark.chess.syzygy, "open_tablebase", lambda _: FakeTablebase())
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmark",
+            "--input",
+            str(input_file),
+            "--output",
+            str(output_file),
+            "--thresholds",
+            str(threshold_file),
+            "--syzygy",
+            str(table_dir),
+            "--max-k",
+            "1",
+            "--step-k",
+            "1",
+            "--min-effective-n",
+            "1",
+        ],
+    )
+
+    benchmark.main()
+
+    with output_file.open(encoding="utf-8", newline="") as stream:
+        row = next(csv.DictReader(stream))
+    assert row["score_white_cp"] == "125"
+    assert row["pv_uci"] == ""
+    assert row["termination"] == "other"
