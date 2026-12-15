@@ -25,6 +25,16 @@ python -m echecs_solver.analyze_lichess --pgn data_lichess_2025
 
 Le fichier produit par défaut est `results/lichess_10_pieces_positions.csv`. Les PGN sont lus en flux et ne sont pas copiés dans le dépôt. L'avancement est affiché tous les 10 000 jeux lus.
 
+## Modèle seq2seq expérimental
+
+Un Transformer encodeur-décodeur générique est disponible dans `echecs_solver.transformer_model`. Il est optionnel et indépendant du pipeline Stockfish :
+
+```powershell
+python -m pip install -e ".[ml]"
+```
+
+Le modèle attend des tenseurs d'identifiants de tokens `src` et `tgt`, de forme `(batch, sequence)`, et renvoie des logits de forme `(batch, longueur_cible, vocabulaire)`. Pour l'utiliser avec `transformers.AutoTokenizer`, passe `len(tokenizer)` comme taille du vocabulaire afin d'inclure ses éventuels tokens ajoutés. Le code fournit le modèle, pas les données ni la boucle d'entraînement.
+
 Pour lancer le pipeline complet (évaluation Stockfish puis rapport HTML interactif), installe d'abord Plotly :
 
 ```powershell
@@ -36,6 +46,28 @@ python -m echecs_solver.pipeline `
 ```
 
 Le pipeline utilise par défaut le CSV réduit `results/lichess_10_pieces_positions_half.csv`. Il produit `results/lichess_10_pieces_positions_half_scored.csv` et `results/lichess_10_pieces_positions_half_report.html`. Le rapport comprend les distributions par résultat, les scores selon le numéro de coup et un tableau des joueurs présents. Le temps par position est de 0,1 seconde par défaut; augmente `--time` pour une évaluation plus approfondie. Les scores sont du point de vue des Blancs. La cadence n'est pas enregistrée dans le CSV actuel.
+
+## Statistiques de seuil par partie
+
+Pour étudier les parties complètes, avec les évaluations déjà présentes dans le PGN :
+
+```powershell
+python -m pip install -e ".[reports]"
+python -m echecs_solver.game_stats `
+  --pgn data_lichess/lichess_maitre_évalué_classique_60min.pgn `
+  --games results/lichess_master_game_stats_games.csv `
+  --thresholds results/lichess_master_game_stats_thresholds.csv `
+  --report results/lichess_master_game_stats_report.html `
+  --max-k 1000 `
+  --step-k 25 `
+  --zeitnot-seconds 300
+```
+
+Le programme rejoue et valide les coups avec `python-chess`; une partie invalide, non Standard ou sans évaluation à un coup fait échouer le traitement. Si une évaluation Stockfish du PGN annonce un mat forcé, le camp désigné par la première telle évaluation sur la ligne principale est considéré vainqueur, quel que soit le résultat PGN. Le CSV des parties conserve le résultat PGN (`result`) et ajoute le camp de mat, le demi-coup et le résultat retenu (`stockfish_mate_side`, `stockfish_mate_ply`, `adjudicated_result`). Pour chaque seuil `k`, il classe une partie dans le cas 1 si un camp l'atteint, en comparant le résultat retenu au **premier camp** qui franchit `k`. Sinon, elle est dans le cas 2 et le résultat retenu est comparé au camp ayant obtenu le plus grand avantage maximal. Les rapports donnent les comptes et pourcentages des sous-cas, ainsi que l'avantage minimal observé au-dessus duquel toutes les parties du cas 2 ont été gagnées par le camp qui avait le plus grand avantage; le nombre de parties qui soutient ce seuil est indiqué aussi.
+
+Le cas 1 indique aussi le pourcentage des parties où un seul camp atteint `k` et gagne, calculé parmi les parties du cas 1. Le rapport HTML contient cette courbe, celles des deux cas, un histogramme de l'avantage maximal par partie et la courbe du seuil « toutes gagnées ». Les statistiques sont aussi recalculées pour les décisions prises avec les deux horloges connues et au moins le temps donné par `--zeitnot-seconds` (300 secondes par défaut). Les horloges manquantes sont classées comme inconnues, pas comme temps normal. Les fichiers de sortie sont un résumé par partie, un tableau par seuil et un rapport HTML autonome.
+
+Pour réutiliser un CSV de verdicts Stockfish/Syzygy déjà vérifiés, ajoute `--adjudications chemin/vers/verdicts.csv`. Les parties correspondantes gardent leur résultat PGN dans `result`; `adjudicated_result` et les statistiques utilisent le verdict théorique, avec sa source et son demi-coup enregistrés dans le CSV des parties.
 
 Pour supprimer les positions répétées sans modifier le CSV source :
 
@@ -115,6 +147,8 @@ python -m echecs_solver.analyze_lichess --pgn partie1.pgn partie2.pgn --output r
 ```
 src/echecs_solver/
   analyze_lichess.py  extraction des positions à 10 pièces et résultats PGN
+  game_stats.py       statistiques des seuils Stockfish par partie
+  game_stats_report.py graphiques et rapport HTML par partie
   score_positions.py  ajout des évaluations Stockfish au CSV d'entrée
   report.py           tableaux et graphiques HTML interactifs
   pipeline.py         orchestration score puis rapport

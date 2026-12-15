@@ -1,0 +1,11 @@
+game_number,white,black,game_url,pgn_result,stockfish_mate_side,stockfish_mate_ply,syzygy_positions_checked,first_decisive_source,theoretical_winner,decisive_ply,syzygy_category,adjudicated_result,decisive_fen
+254,"Haring, Filip","Itgelt, Khuyagtsogt",https://lichess.org/broadcast/sixdays-budapest-february-2026-gm-a/round-9/Z8Z9xMJK/lwTSCDCq,1/2-1/2,,,2,syzygy,white,104,win,1-0,8/8/3bP1P1/4k3/2P3K1/6P1/8/8 w - - 1 53
+259,"Ilkhomi, Jaloliddin","Krallis, Christos",https://lichess.org/broadcast/sixdays-budapest-february-2026-gm-c/round-9/itxtdrhY/3SbQN12S,1/2-1/2,,,1,syzygy,black,241,win,0-1,8/7p/8/4PKP1/8/6B1/r5k1/8 b - - 0 121
+343,"Berend, Fred","Hu, Jiani",https://lichess.org/broadcast/2026-djerba-international-chess-festival--open-a/round-4/sqQ4tzud/7AYuesif,0-1,white,124,0,stockfish_mate,white,124,,1-0,
+364,"Nigmatov, Ortik","Suyarov, Mukhammadzokhid",https://lichess.org/broadcast/3rd-al-beruniy-international-chess-tournament--challengers/round-1/kBCzkxyR/jBp27h9t,1/2-1/2,,,0,,,,,1/2-1/2,
+476,"Jaferian, Koosha","Atanasov, Anthony",https://lichess.org/broadcast/2026-hart-house-reading-week-open/round-4/JTJAoQTP/Sghqs5Qo,1/2-1/2,,,5,syzygy,white,132,win,1-0,8/8/8/4kn2/7p/4NK1P/6P1/8 w - - 4 67
+577,"Gomez Ledo, Roberto Carlos","Mouhamad, Joachim",https://lichess.org/broadcast/i-cerrado-cajasol/round-2/7GHgBy4B/ZKQ0rN4c,1/2-1/2,,,1,syzygy,black,135,win,0-1,8/8/8/2k5/6R1/pr4P1/5PK1/8 b - - 0 68
+801,"Christiansen, Johan-Sebastian","Arca, Christian Gian Karlo",https://lichess.org/broadcast/manny-pacquiao-international-open-87th-kalilangan-chess-festival-2026-open/round-4/YFByHxUz/Kjf6Lwb0,1/2-1/2,,,0,,,,,1/2-1/2,
+975,"Gareyev, Timur","Sivuk, Vitaly",https://lichess.org/broadcast/manny-pacquiao-international-open-87th-kalilangan-chess-festival-2026-open/round-8/Ofun4C8o/j67wbwQG,0-1,,,0,,,,,0-1,
+1095,"Mohammad Fahad, Rahman","Manon, Reja Neer",https://lichess.org/broadcast/spectrum-bangladesh-national-cup-2026--final/game-2/a4HJN5qZ/bzlmVx0u,1/2-1/2,,,6,syzygy,white,92,win,1-0,8/8/8/ppk5/2p5/4K3/2R5/8 w - - 0 47
+1199,Ibarra Carlos Roberto,"Guevara Ruiz, Santiago Jose",https://lichess.org/broadcast/campeonato-el-salvador-2026-memorial-murillo/round-8/oHBK8rMV/pDp3ErLJ,1/2-1/2,black,77,0,stockfish_mate,black,77,,0-1,

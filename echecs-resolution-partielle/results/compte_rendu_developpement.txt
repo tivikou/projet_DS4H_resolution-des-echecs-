@@ -1,0 +1,222 @@
+COMPTE RENDU DU DEVELOPPEMENT
+Analyse de parties de maitres Lichess avec evaluations Stockfish
+
+OBJECTIF
+--------
+Mesurer si un avantage Stockfish atteint dans une partie de maitres permet de
+predire le resultat. Le travail a porte sur le nettoyage d'une base PGN,
+l'analyse statistique par seuil et l'identification de positions
+theoriquement gagnees selon Stockfish ou Syzygy.
+
+1. CONSTITUTION ET NETTOYAGE DE LA BASE
+---------------------------------------
+Base de depart :
+  data_lichess/lichess_db_broadcast_2026-02.pgn.zst
+
+Les evaluations Stockfish n'etaient pas presentes a chaque coup de toutes les
+parties. Une selection a ete creee en conservant les parties avec evaluations
+a chaque coup et joueurs titulaires FM, IM, GM, WFM, WIM ou WGM.
+
+Etapes de filtrage :
+  - Maitres avec evaluations a chaque coup : 3 089 parties.
+  - Parties Standard, sans Freestyle/Chess960 : 3 029 parties.
+  - Parties classiques avec au moins 60 minutes initiales : 1 232 parties.
+
+Base finale :
+  data_lichess/lichess_maitre_évalué_classique_60min.pgn
+
+La base finale a ete lue et validee avec python-chess : aucune erreur PGN,
+aucune position illegale, et les coups ont des evaluations lisibles.
+
+2. PIPELINE STATISTIQUE PAR PARTIE
+----------------------------------
+Fichiers principaux :
+  src/echecs_solver/game_stats.py
+  src/echecs_solver/game_stats_report.py
+  tests/test_game_stats.py
+
+Le pipeline calcule par defaut 40 seuils, de 25 a 1 000 centipions par pas de
+25.
+
+Pour chaque seuil k :
+  Cas 1 : au moins un camp atteint k. Le resultat est compare au camp qui
+          atteint le seuil en premier.
+  Cas 2 : aucun camp n'atteint k. Le resultat est compare au camp qui a obtenu
+          le plus grand avantage maximal.
+
+Les sous-cas rapportent les victoires, nulles et defaites. Les parties ou les
+deux camps atteignent k sont egalement comptees. Si aucun camp ne s'est
+clairement demarque dans le cas 2, ce cas est signale.
+
+Les statistiques sont separees entre horloges normales, zeitnot et horloges
+inconnues. « Horloges normales » signifie que les deux horloges sont connues
+et qu'il reste au moins 300 secondes aux joueurs au moment de la decision.
+
+Dans le cas 2, le pipeline cherche aussi l'avantage maximal minimal au-dessus
+duquel toutes les parties correspondantes ont ete gagnees par le camp qui
+avait eu le plus grand avantage. Le nombre de parties qui soutient cette
+valeur est indique pour rendre visible la taille de l'echantillon.
+
+3. RAPPORTS ET COURBES
+----------------------
+Le rapport HTML Plotly comprend :
+  - Les pourcentages des sous-cas du cas 1 selon k.
+  - Les pourcentages des sous-cas du cas 2 selon k.
+  - Les series pour les parties avec horloges normales.
+  - Un histogramme des avantages maximaux par resultat retenu.
+  - La courbe de l'avantage minimal observe pour « toutes gagnees » dans le
+    cas 2.
+
+Le cas 1 indique aussi le pourcentage des parties ou un seul camp atteint k
+et gagne. Ce pourcentage est calcule parmi toutes les parties du cas 1; les
+parties ou les deux camps atteignent le seuil ne sont donc pas incluses dans
+ce sous-cas.
+
+Avant l'analyse Syzygy, a k = 700 cp :
+  - 478 parties etaient dans le cas 1.
+  - Le premier camp a franchir k avait gagne 459 parties, fait 15 nulles et
+    perdu 4 parties.
+  - 466 parties satisfaisaient « un seul camp atteint k et gagne », soit
+    97,49 % du cas 1.
+
+4. ADJUDICATION DES MATS STOCKFISH
+---------------------------------
+Une evaluation de mat Stockfish est un score mate et non un avantage en
+centipions ordinaires. Les valeurs proches de 100 000 cp utilisees dans les
+calculs representent les evaluations mate converties, pas des centaines de
+pions d'avantage.
+
+Regle ajoutee : si Stockfish annonce un mat force sur la ligne principale, le
+camp designe par la premiere evaluation de mat est considere vainqueur, meme
+si le resultat PGN dit nulle ou donne la victoire a l'autre camp.
+
+Le CSV des parties conserve :
+  - result : resultat officiel du PGN.
+  - stockfish_mate_side et stockfish_mate_ply : camp et demi-coup de la
+    premiere evaluation de mat trouvee.
+  - adjudicated_result : resultat utilise par les statistiques.
+  - adjudication_source, adjudication_ply et syzygy_category : source et
+    position du verdict theorique lorsqu'un CSV d'adjudications est applique.
+
+Dans les 1 232 parties, 245 comportaient une evaluation de mat. Dans 12 cas,
+le resultat PGN et celui retenu apres application de la regle Stockfish
+etaient differents.
+
+5. VERIFICATION SYZYGY DES PARTIES NON GAGNANTES
+------------------------------------------------
+La question etait de savoir si les parties nulles ou perdues apres
+franchissement du seuil etaient deja theoriquement decidees avant leur fin.
+La regle choisie est de retenir le premier verdict decisif rencontre sur la
+ligne jouee, qu'il vienne d'une evaluation de mat Stockfish ou de Syzygy.
+
+L'analyse a ete limitee aux 10 parties ou, a k = 700 cp, le premier camp a
+franchir le seuil ne gagnait pas selon le resultat alors retenu. Le dossier
+local data/syzygy ne contenait pas de tables utilisables; les sondages ont
+donc ete faits via le service public de tablebase de Lichess.
+
+Positions Syzygy verifiees lorsque :
+  - Il restait 7 pieces ou moins.
+  - Aucun droit de roque n'etait present.
+  - La position avait ete atteinte sur la ligne effectivement jouee.
+  - Le resultat etait decisif selon la regle des 50 coups.
+
+Dans ces 10 parties, 186 positions etaient admissibles a une verification
+Syzygy sur la ligne jouee. L'analyse s'arretait au premier verdict decisif
+ou a la premiere evaluation de mat Stockfish pertinente. Quinze requetes
+Syzygy ont ete necessaires.
+
+Sept parties ont recu un verdict decisif avant la fin : cinq par Syzygy et
+deux par mat Stockfish.
+
+Partie                                      Verdict         Resultat PGN -> retenu
+Haring - Itgelt                             Syzygy Blancs   Nulle -> victoire blanche
+Ilkhomi - Krallis                           Syzygy Noirs    Nulle -> victoire noire
+Berend - Hu                                 Mat Blancs      Victoire noire -> blanche
+Jaferian - Atanasov                         Syzygy Blancs   Nulle -> victoire blanche
+Gomez Ledo - Mouhamad                       Syzygy Noirs    Nulle -> victoire noire
+Mohammad Fahad - Manon                      Syzygy Blancs   Nulle -> victoire blanche
+Ibarra - Guevara Ruiz                       Mat Noirs       Nulle -> victoire noire
+
+Les nulles de Nigmatov - Suyarov et Christiansen - Arca sont restees des
+nulles : aucun verdict decisif n'a ete trouve. Gareyev - Sivuk etait deja une
+victoire noire dans le PGN et n'a pas ete modifiee.
+
+Cette analyse Syzygy concerne uniquement les 10 parties ciblees, pas les
+518 nulles de toute la base.
+
+6. RESULTATS APRES ADJUDICATION
+-------------------------------
+Le pipeline peut lire un CSV de verdicts Stockfish/Syzygy via
+--adjudications. Le resultat PGN reste preserve dans result; les statistiques
+utilisent adjudicated_result lorsqu'un verdict a ete fourni.
+
+Apres application des verdicts des 10 parties, a k = 700 cp :
+  - 478 parties restent dans le cas 1.
+  - Le premier camp a franchir k gagne 473 parties, fait 2 nulles et perd
+    3 parties.
+  - 471 parties satisfont « un seul camp atteint k et gagne ».
+  - Cela correspond a 471 / 478, soit 98,54 % du cas 1.
+
+Les 40 seuils ont ete verifies pour s'assurer que les partitions cas 1 / cas 2
+et les sous-cas sont exhaustifs.
+
+7. FICHIERS PRINCIPAUX
+----------------------
+Base PGN :
+  data_lichess/lichess_maitre_évalué_classique_60min.pgn
+
+Code :
+  src/echecs_solver/game_stats.py
+  src/echecs_solver/game_stats_report.py
+
+Tests :
+  tests/test_game_stats.py
+
+Documentation :
+  README.md
+
+Resultats :
+  results/lichess_master_game_stats_games.csv
+  results/lichess_master_game_stats_thresholds.csv
+  results/lichess_master_game_stats_report.html
+  results/lichess_700cp_nonwin_theoretical_results.csv
+  results/compte_rendu_developpement.txt
+
+Le CSV lichess_700cp_nonwin_theoretical_results.csv contient le resultat PGN,
+le verdict theorique retenu, sa source, le demi-coup et la categorie Syzygy.
+
+8. EXECUTION ET VALIDATION
+--------------------------
+Commande de generation des statistiques avec les verdicts verifies :
+
+  $env:PYTHONPATH = 'src'
+  py -m echecs_solver.game_stats `
+    --pgn 'data_lichess\lichess_maitre_évalué_classique_60min.pgn' `
+    --games 'results\lichess_master_game_stats_games.csv' `
+    --thresholds 'results\lichess_master_game_stats_thresholds.csv' `
+    --report 'results\lichess_master_game_stats_report.html' `
+    --adjudications 'results\lichess_700cp_nonwin_theoretical_results.csv' `
+    --max-k 1000 `
+    --step-k 25 `
+    --zeitnot-seconds 300
+
+Commande des tests :
+  $env:PYTHONPATH = 'src'
+  py -m pytest -q
+
+Derniere validation dans l'environnement de travail : 28 tests reussis.
+Dans le clone GitHub prepare pour publication : 28 tests reussis et 1 test
+ignore car une dependance optionnelle n'y etait pas disponible.
+
+9. LIMITES D'INTERPRETATION
+---------------------------
+Les conclusions sont descriptives de la base filtre de 1 232 parties; elles
+ne constituent pas une garantie universelle qu'un seuil Stockfish produit une
+victoire.
+
+Stockfish fournit une evaluation de moteur. Syzygy donne le resultat optimal
+uniquement pour les positions couvertes, ici jusqu'a 7 pieces, et sous les
+conditions de la tablebase. Une position theoriquement gagnante ne signifie
+pas que la partie est deja terminee : il faut encore jouer la suite gagnante.
+Les resultats PGN originaux et les adjudications theoriques sont donc gardes
+distincts dans les exports.
